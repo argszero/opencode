@@ -602,11 +602,17 @@ const DEFAULT_EFFORT = "medium"
 const rejectsPendingCommentary = (request: LLMRequest) =>
   request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
 
+// The same gateways treat the run of items between a call and the output answering it as a tool-result group, and
+// end that group at any other item (opencode's Go gateway reports it as a missing output). Outputs only follow the
+// whole assistant turn, so text that ends a turn after its call is emitted ahead of that call.
+const rejectsTextAfterCall = (request: LLMRequest) => request.model.provider === "opencode-go"
+
 export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const input: InputItem[] = []
   const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
   const pendingCommentaryRejected = rejectsPendingCommentary(request)
+  const textAfterCallRejected = rejectsTextAfterCall(request)
   const customTool = (part: ToolCallPart | ToolResultPart) =>
     part.namespace === undefined ? custom.get(part.name) : undefined
 
@@ -649,7 +655,9 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
       const reasoningItems: Record<string, OpenResponsesReasoningInput> = {}
       const hostedToolItems = new Set<string>()
       let calledTool = false
-      const flushText = () => {
+      let firstCall: number | undefined
+      let textAfterCall = false
+      const flushText = (at?: number) => {
         if (content.length === 0) return
         const groups = content.reduce<
           Array<{ id: string | undefined; phase: MessagePhase | null | undefined; parts: TextPart[] }>
@@ -664,8 +672,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
           else groups.push({ id, phase, parts: [part] })
           return groups
         }, [])
-        input.push(
-          ...groups.map((group) => ({
+        const items = groups.map((group) => ({
             type: "message" as const,
             ...(group.id === undefined ? {} : { id: group.id }),
             role: "assistant" as const,
@@ -673,9 +680,11 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
             status: "completed",
             content: group.parts.map((part) => ({ type: "output_text" as const, text: part.text })),
             ...(group.phase === undefined ? {} : { phase: group.phase }),
-          })),
-        )
+        }))
+        if (at === undefined) input.push(...items)
+        else input.splice(at, 0, ...items)
         content.splice(0, content.length)
+        textAfterCall = false
       }
       for (const part of message.content) {
         if (part.type === "compaction") {
@@ -689,6 +698,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         }
         if (part.type === "text") {
           content.push(part)
+          if (calledTool) textAfterCall = true
           continue
         }
         if (part.type === "reasoning") {
@@ -709,6 +719,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         if (part.type === "tool-call") {
           flushText()
           if (part.providerExecuted === true) continue
+          if (firstCall === undefined) firstCall = input.length
           input.push(lowerToolCall(part, key, customTool(part)))
           calledTool = true
           continue
@@ -758,7 +769,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
           "media",
         ])
       }
-      flushText()
+      flushText(textAfterCallRejected && textAfterCall ? firstCall : undefined)
       continue
     }
 

@@ -199,3 +199,73 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
     )
   }
 })
+
+describe("Responses replay of text that ends the turn after its tool call", () => {
+  const call = (key: string, id: string, input: Record<string, unknown>) => ({
+    type: "tool-call" as const,
+    id,
+    name: "execute",
+    input,
+    native: { [key]: { itemId: `fc_${id}` } },
+  })
+  const commentary = (key: string, id: string, text: string) => ({
+    type: "text" as const,
+    text,
+    native: { [key]: { itemId: id, phase: "commentary" } },
+  })
+  const go = openaiCompatibleResponses({
+    provider: "opencode-go",
+    apiKey: "test-key",
+    baseURL: "https://opencode.ai/zen/go/v1",
+  })
+
+  for (const [model, movesText] of [
+    [go.model("subq-savant-1.4-free"), true],
+    [OpenAI.openai({ apiKey: "test-key" }).model("gpt-6.1"), false],
+  ] as const) {
+    it.effect(
+      `${movesText ? "moves" : "keeps"} text that ends the turn for ${internal(model.api).protocol.id} ${model.id}`,
+      () =>
+        Effect.gen(function* () {
+          const key = model.api.metadataKey ?? "openresponses"
+          const prepared = yield* compileRequest(
+            ai.request({
+              model,
+              messages: [
+                Message.user("Check the fillet"),
+                Message.make({
+                  role: "assistant",
+                  content: [call(key, "call_a", { code: "1" }), commentary(key, "msg_after", "Checking the fillet.")],
+                }),
+                Message.make({
+                  role: "tool",
+                  content: [{ type: "tool-result", id: "call_a", name: "execute", result: { type: "text", value: "1" } }],
+                }),
+              ],
+            }),
+          )
+          const callItem = {
+            type: "function_call",
+            id: "fc_call_a",
+            call_id: "call_a",
+            name: "execute",
+            arguments: '{"code":"1"}',
+            status: "completed",
+          }
+          // The phase is kept either way: what moves is the position, not the phase.
+          const textItem = {
+            type: "message",
+            role: "assistant",
+            id: "msg_after",
+            phase: "commentary",
+            status: "completed",
+            content: [{ type: "output_text", text: "Checking the fillet." }],
+          }
+          expect(prepared.body.input.slice(1)).toEqual([
+            ...(movesText ? [textItem, callItem] : [callItem, textItem]),
+            { type: "function_call_output", call_id: "call_a", output: "1" },
+          ])
+        }),
+    )
+  }
+})

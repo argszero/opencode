@@ -317,6 +317,17 @@ export const layer = Layer.effect(
         !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
       )
         return { status: "skipped" }
+      // A summary replaces what comes before the retained tail. When that tail is the whole conversation, the new
+      // summary replaces only the summary already inside it, so compaction cannot bring the context down and the next
+      // step is past the ceiling again: it would then run on every step of the session, spending a summary each time.
+      if (trigger.reason === "auto" && retainsWholeConversation(context.messages, settings.keep)) {
+        yield* Effect.logInfo("automatic compaction skipped", {
+          sessionID: context.session.id,
+          keep: settings.keep,
+          reason: "the retained tail is the whole conversation",
+        })
+        return { status: "skipped" }
+      }
       const held = precomputed.get(context.session.id)
       precomputed.delete(context.session.id)
       const native = context.model.compaction?.type === "native"
@@ -1081,6 +1092,17 @@ const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: n
   return {
     keepID: first?.message.id,
   }
+}
+
+/**
+ * True when compaction would keep the whole conversation verbatim. The summary then replaces only the summary
+ * already inside that text, so the request does not get smaller and the step after it is past the ceiling again.
+ */
+const retainsWholeConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number) => {
+  const split = splitConversation(messages, keep)
+  if (!split) return false
+  const first = messages.find((message) => SessionRecentText.messageToText(message))
+  return first !== undefined && split.keepID === first.id
 }
 
 /** The request without the retained tail, which starts at the message with ID `from`. */

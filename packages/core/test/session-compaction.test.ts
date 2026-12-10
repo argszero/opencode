@@ -935,6 +935,43 @@ it.effect("a long run without user messages keeps only the newest messages withi
   }),
 )
 
+it.effect("automatic compaction skips when the retained tail is the whole conversation", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    // A buffer that leaves less room than `keep` keeps verbatim: compaction fires at 9k on a 24k window.
+    yield* compaction.transform((editor) => editor.configure({ buffer: 15_000 }))
+    const session = yield* insertSession(Session.ID.make("ses_compaction_whole_tail"))
+    const small = { ...resolved, limit: { context: 24_000, input: 24_000, output: 8_000 } }
+    const kept = textUser("Fix the failing test")
+    // The summary already kept this conversation's text, and it holds nothing older than itself.
+    const checkpoint = SessionMessage.CompactionCompleted.make({
+      ...completedSummary("earlier"),
+      metadata: { keepID: kept.id, recent: "[User]: Fix the failing test" },
+    })
+    const step = Schema.decodeUnknownSync(SessionMessage.Assistant)({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.defaultID,
+      model: { id: "summary-model", providerID: "test" },
+      content: [{ type: "text", text: "Working on it" }],
+      time: { created: 0, completed: 0 },
+    })
+
+    expect(
+      yield* compaction.compact({
+        reason: "auto",
+        // Past the 9k ceiling while the whole conversation stays within the 15k kept verbatim: only the summary
+        // already inside that text could be replaced, so the request would come back the same size.
+        estimate: { measured: 12_000, estimated: 0 },
+        context: { ...loaded(session, [checkpoint, step]), model: small },
+      }),
+    ).toEqual({ status: "skipped" })
+    // Skipping is the point: a summary here costs a model call and leaves the request the same size.
+    expect(requests).toHaveLength(0)
+  }),
+)
+
 it.effect("compaction keeps no tail when the newest message alone exceeds keep", () =>
   Effect.gen(function* () {
     requests = []

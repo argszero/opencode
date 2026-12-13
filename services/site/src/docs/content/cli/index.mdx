@@ -56,6 +56,21 @@ opencode --standalone
 opencode --server http://localhost:4096
 ```
 
+Configuration is read by the process that loads it, and a shared service keeps the environment it was started with.
+[Config environment variables](/config#locations) such as `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and
+`OPENCODE_CONFIG_CONTENT` therefore apply to a private server, not to a command that connects to the shared service:
+
+```bash
+OPENCODE_CONFIG_CONTENT='{"model":"anthropic/claude-sonnet-5-5"}' opencode run --standalone "Summarize this repository."
+```
+
+To apply them to the shared service, stop it and start it again from a shell that exports them:
+
+```bash
+opencode service stop
+OPENCODE_CONFIG_DIR=~/work-config opencode service start
+```
+
 To make private servers the default for CLI commands instead of starting the shared service, disable it:
 
 ```bash
